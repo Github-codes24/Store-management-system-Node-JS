@@ -183,14 +183,16 @@ export const createOrAppendOrderBill = async (req, res, next) => {
       }
 
       // Check if we are updating an existing bill within this order
-      const targetBillId = req.body.billId || orderId;
-      existingBillIndex = order.bills.findIndex(
-        (b) => b.billId === targetBillId || b.orderId === targetBillId || b.orderId === orderId || b.billId === orderId
-      );
+      if (!req.body.isNewSubBill) {
+        const targetBillId = req.body.billId || orderId;
+        existingBillIndex = order.bills.findIndex(
+          (b) => b.billId === targetBillId || b.orderId === targetBillId || b.orderId === orderId || b.billId === orderId
+        );
 
-      // If user is editing this order session and not explicitly adding a new sub-bill, update bill 0
-      if (existingBillIndex < 0 && order.bills.length > 0 && !req.body.isNewSubBill) {
-        existingBillIndex = 0;
+        // If user is editing this order session and not explicitly adding a new sub-bill, update bill 0
+        if (existingBillIndex < 0 && order.bills.length > 0) {
+          existingBillIndex = 0;
+        }
       }
 
       // If updating an existing bill, first restore the previous stock of that bill
