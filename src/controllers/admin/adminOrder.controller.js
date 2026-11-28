@@ -234,43 +234,91 @@ export const getAdminOfflineSales = async (req, res, next) => {
     const allTimeFilter = { ...filter };
     delete allTimeFilter.createdAt;
 
-    const [ordersRaw, statsOrders, todayOrders, allTimeOrders] = await Promise.all([
+    // Fast Aggregation Helper for Order Stats (runs in ~100ms inside MongoDB)
+    const getStatsViaAggregation = async (matchFilter) => {
+      const aggResult = await StoreOrder.aggregate([
+        { $match: matchFilter },
+        {
+          $facet: {
+            totals: [
+              {
+                $group: {
+                  _id: null,
+                  totalOrders: { $sum: 1 },
+                  totalNet: { $sum: '$totalOrderNet' },
+                  totalPaid: { $sum: '$totalOrderPaid' },
+                  totalRefunded: { $sum: '$totalOrderRefunded' },
+                }
+              }
+            ],
+            payments: [
+              { $unwind: '$payments' },
+              {
+                $group: {
+                  _id: { $toLower: '$payments.mode' },
+                  totalAmount: { $sum: '$payments.amount' }
+                }
+              }
+            ]
+          }
+        }
+      ]);
+
+      let totalCash = 0;
+      let totalUPI = 0;
+      let totalCard = 0;
+      const payList = aggResult[0]?.payments || [];
+      for (const p of payList) {
+        const m = (p._id || '').trim().toLowerCase();
+        const a = Number(p.totalAmount) || 0;
+        if (m === 'cash') totalCash += a;
+        else if (m === 'upi') totalUPI += a;
+        else if (m === 'card' || m.includes('card')) totalCard += a;
+      }
+
+      const totals = aggResult[0]?.totals?.[0] || {};
+      const totalNet = Number(totals.totalNet || 0);
+      const totalRefunded = Number(totals.totalRefunded || 0);
+      const effectiveTotal = Math.max(0, totalNet - totalRefunded);
+      const totalAmount = Math.round((totalCash + totalUPI + totalCard) * 100) / 100;
+      const totalProfit = Math.round((effectiveTotal * 0.062) * 100) / 100;
+
+      return {
+        totalCash: Math.round(totalCash * 100) / 100,
+        totalUPI: Math.round(totalUPI * 100) / 100,
+        totalCard: Math.round(totalCard * 100) / 100,
+        totalAmount,
+        totalProfit,
+      };
+    };
+
+    const [ordersRaw, overallStats, todayStatsRaw, allTimeStatsRaw] = await Promise.all([
       StoreOrder.find(filter)
         .populate('store', 'name storeCode location')
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(queryLimit)
         .lean(),
-      StoreOrder.find(filter)
-        .select('payments bills.payments bills.paymentMethod bills.paidAmount bills.netAmount bills.totalRefunded bills.items totalOrderPaid totalOrderNet totalOrderRefunded')
-        .lean(),
-      StoreOrder.find(todayFilter)
-        .select('payments bills.payments bills.paymentMethod bills.paidAmount bills.netAmount bills.totalRefunded bills.items totalOrderPaid totalOrderNet totalOrderRefunded')
-        .lean(),
-      isTodayRequested
-        ? StoreOrder.find(allTimeFilter)
-            .select('payments bills.payments bills.paymentMethod bills.paidAmount bills.netAmount bills.totalRefunded bills.items totalOrderPaid totalOrderNet totalOrderRefunded')
-            .lean()
-        : Promise.resolve(null),
+      getStatsViaAggregation(filter),
+      getStatsViaAggregation(todayFilter),
+      isTodayRequested ? getStatsViaAggregation(allTimeFilter) : Promise.resolve(null),
     ]);
 
-    const overallStats = calculateOrderPaymentStats(statsOrders);
-    const todayStatsRaw = calculateOrderPaymentStats(todayOrders);
-    const allTimeStatsRaw = allTimeOrders ? calculateOrderPaymentStats(allTimeOrders) : overallStats;
+    const finalAllTimeStats = allTimeStatsRaw || overallStats;
 
     const todayStats = {
-      todayCash: todayStatsRaw.totalCash,
-      todayUPI: todayStatsRaw.totalUPI,
-      todayCard: todayStatsRaw.totalCard,
-      todayTotal: todayStatsRaw.totalAmount,
-      todayProfit: todayStatsRaw.totalProfit,
+      todayCash: todayStatsRaw?.totalCash || 0,
+      todayUPI: todayStatsRaw?.totalUPI || 0,
+      todayCard: todayStatsRaw?.totalCard || 0,
+      todayTotal: todayStatsRaw?.totalAmount || 0,
+      todayProfit: todayStatsRaw?.totalProfit || 0,
     };
 
-    const activeCash = isTodayRequested ? todayStats.todayCash : overallStats.totalCash;
-    const activeUPI = isTodayRequested ? todayStats.todayUPI : overallStats.totalUPI;
-    const activeCard = isTodayRequested ? todayStats.todayCard : overallStats.totalCard;
-    const activeTotal = isTodayRequested ? todayStats.todayTotal : overallStats.totalAmount;
-    const activeProfit = isTodayRequested ? todayStats.todayProfit : overallStats.totalProfit;
+    const activeCash = isTodayRequested ? todayStats.todayCash : (overallStats?.totalCash || 0);
+    const activeUPI = isTodayRequested ? todayStats.todayUPI : (overallStats?.totalUPI || 0);
+    const activeCard = isTodayRequested ? todayStats.todayCard : (overallStats?.totalCard || 0);
+    const activeTotal = isTodayRequested ? todayStats.todayTotal : (overallStats?.totalAmount || 0);
+    const activeProfit = isTodayRequested ? todayStats.todayProfit : (overallStats?.totalProfit || 0);
 
     const data = ordersRaw.map((o) => {
       const allItems = o.bills?.flatMap((b) => b.items || []) || [];
@@ -366,11 +414,11 @@ export const getAdminOfflineSales = async (req, res, next) => {
           todayCard: todayStats.todayCard,
           todayTotal: todayStats.todayTotal,
           todayProfit: todayStats.todayProfit,
-          allTimeCash: allTimeStatsRaw.totalCash,
-          allTimeUPI: allTimeStatsRaw.totalUPI,
-          allTimeCard: allTimeStatsRaw.totalCard,
-          allTimeTotal: allTimeStatsRaw.totalAmount,
-          allTimeProfit: allTimeStatsRaw.totalProfit,
+          allTimeCash: finalAllTimeStats?.totalCash || 0,
+          allTimeUPI: finalAllTimeStats?.totalUPI || 0,
+          allTimeCard: finalAllTimeStats?.totalCard || 0,
+          allTimeTotal: finalAllTimeStats?.totalAmount || 0,
+          allTimeProfit: finalAllTimeStats?.totalProfit || 0,
           formattedTotalCash: `₹ ${Math.round(activeCash).toLocaleString('en-IN')}`,
           formattedTotalUPI: `₹ ${Math.round(activeUPI).toLocaleString('en-IN')}`,
           formattedTotalCard: `₹ ${Math.round(activeCard).toLocaleString('en-IN')}`,
