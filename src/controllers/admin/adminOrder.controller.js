@@ -252,11 +252,11 @@ export const getAdminOfflineSales = async (req, res, next) => {
               }
             ],
             payments: [
-              { $unwind: '$payments' },
+              { $unwind: { path: '$payments', preserveNullAndEmptyArrays: false } },
               {
                 $group: {
-                  _id: { $toLower: '$payments.mode' },
-                  totalAmount: { $sum: '$payments.amount' }
+                  _id: { $toLower: { $ifNull: ['$payments.mode', ''] } },
+                  totalAmount: { $sum: { $ifNull: ['$payments.amount', 0] } }
                 }
               }
             ]
