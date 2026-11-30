@@ -390,6 +390,9 @@ export const getAdminOfflineSales = async (req, res, next) => {
         credit: `₹ ${Number(credit).toLocaleString('en-IN')}`,
         rawCredit: credit,
         date: orderDate,
+        time: o.createdAt && !isNaN(new Date(o.createdAt).getTime())
+          ? new Date(o.createdAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })
+          : '—',
         rawDate: o.createdAt,
         store: o.store?.name || 'Daily Choice Mart',
         storeId: o.store?._id || o.store,
@@ -553,6 +556,9 @@ export const getAdminOnlineOrders = async (req, res, next) => {
         totalBill: `₹ ${Number(totalBill).toLocaleString('en-IN')}`,
         rawTotalBill: totalBill,
         date: orderDate,
+        time: o.createdAt && !isNaN(new Date(o.createdAt).getTime())
+          ? new Date(o.createdAt).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true })
+          : '—',
         rawDate: o.createdAt,
         status: orderStatus,
         store: o.store?.name || 'Daily Choice Mart',
