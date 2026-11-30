@@ -394,12 +394,20 @@ export const getStoreProducts = async (req, res, next) => {
               .filter((b) => (Number(b.stockQuantity) || 0) > 0)
               .map((b) => {
                 const bObj = b.toObject ? b.toObject() : b;
+                const batchMrp = (bObj.mrp !== undefined && bObj.mrp !== null && Number(bObj.mrp) > 0)
+                  ? Number(bObj.mrp)
+                  : (Number(product.mrp) || 0);
+                const batchExpiry = bObj.expiryDate || product.expiryDate || null;
+                const batchMfg = bObj.manufactureDate || product.manufactureDate || null;
                 return {
                   ...bObj,
                   stockQuantity: Number(bObj.stockQuantity) || 0,
                   batchNumber: (isBillingPage && hasOffer && offerTag)
                     ? `${bObj.batchNumber} ${offerTag}`
                     : bObj.batchNumber,
+                  mrp: batchMrp,
+                  expiryDate: batchExpiry,
+                  manufactureDate: batchMfg,
                   originalSellingPrice: bObj.offlineSellingPrice || product.offlineSellingPrice,
                   offlineSellingPrice: (isBillingPage && hasOffer) ? promotionalSellingPrice : (bObj.offlineSellingPrice || product.offlineSellingPrice),
                   onlineSellingPrice: (isBillingPage && hasOffer) ? promotionalSellingPrice : (bObj.onlineSellingPrice || product.onlineSellingPrice),
@@ -491,21 +499,23 @@ export const getStoreProductById = async (req, res, next) => {
       throw notFound('Store product record not found');
     }
 
-    const product = productDoc.toObject();
-    if (Array.isArray(product.batches)) {
-      product.batches = product.batches.filter((b) => (Number(b.stockQuantity) || 0) > 0);
-    }
-
-    const { statusText, statusCode } = computeStockStatus(product);
-    const unitShortName = product.unit?.shortName || product.unit?.name || 'pc';
-
     const referer = req.headers?.referer || req.headers?.referrer || '';
     const isBillingPage = Boolean(
       (referer && referer.includes('/billing')) ||
       req.query.source === 'billing' ||
       req.query.forBilling === 'true' ||
-      !referer.includes('/inventory')
+      (!referer.includes('/inventory') && !referer.includes('/product-inventory'))
     );
+
+    const product = productDoc.toObject();
+    if (Array.isArray(product.batches)) {
+      if (isBillingPage) {
+        product.batches = product.batches.filter((b) => (Number(b.stockQuantity) || 0) > 0);
+      }
+    }
+
+    const { statusText, statusCode } = computeStockStatus(product);
+    const unitShortName = product.unit?.shortName || product.unit?.name || 'pc';
 
     const storeId = req.storeEmployee?.storeId?._id || req.storeEmployee?.storeId || null;
     const activePricingMap = await getActiveProductPricingMap(storeId);
@@ -965,17 +975,66 @@ export const updateStoreProduct = async (req, res, next) => {
       }
     }
 
-    if (existingProduct.batches && existingProduct.batches.length > 0) {
-      const activeBatchName = updateData.batch || existingProduct.batch;
+    const isNewBatch = String(updateData.batchType || req.body.batchType || '').trim().toLowerCase() === 'new batch';
+    const activeBatchName = String(updateData.batch || req.body.batch || existingProduct.batch || '').trim();
+
+    if (!Array.isArray(existingProduct.batches)) {
+      existingProduct.batches = [];
+    }
+
+    if (isNewBatch) {
+      // Find if this new batch code already exists in product's batches
+      let existingBatch = existingProduct.batches.find(
+        (b) => b.batchNumber && b.batchNumber.toLowerCase() === activeBatchName.toLowerCase()
+      );
+
+      if (existingBatch) {
+        // If same batch code exists, add the incoming stock quantity to it
+        existingBatch.stockQuantity = (Number(existingBatch.stockQuantity) || 0) + (isExplicitStockProvided ? targetStockQuantity : 0);
+        if (updateData.mrp !== undefined && !isNaN(Number(updateData.mrp))) existingBatch.mrp = Number(updateData.mrp);
+        if (updateData.purchasePrice !== undefined && !isNaN(Number(updateData.purchasePrice))) existingBatch.purchasePrice = Number(updateData.purchasePrice);
+        if (updateData.offlineSellingPrice !== undefined && !isNaN(Number(updateData.offlineSellingPrice))) existingBatch.offlineSellingPrice = Number(updateData.offlineSellingPrice);
+        if (updateData.onlineSellingPrice !== undefined && !isNaN(Number(updateData.onlineSellingPrice))) existingBatch.onlineSellingPrice = Number(updateData.onlineSellingPrice);
+        if (updateData.manufactureDate !== undefined) existingBatch.manufactureDate = updateData.manufactureDate;
+        if (updateData.expiryDate !== undefined) existingBatch.expiryDate = updateData.expiryDate;
+        if (updateData.expiryAlert !== undefined) existingBatch.expiryAlert = updateData.expiryAlert;
+      } else {
+        // Push brand-new batch object
+        existingProduct.batches.push({
+          batchNumber: activeBatchName || `B${new Date().toISOString().slice(2, 10).replace(/-/g, '')}A`,
+          stockQuantity: isExplicitStockProvided ? targetStockQuantity : 0,
+          mrp: updateData.mrp !== undefined && !isNaN(Number(updateData.mrp)) ? Number(updateData.mrp) : (existingProduct.mrp || 0),
+          purchasePrice: updateData.purchasePrice !== undefined && !isNaN(Number(updateData.purchasePrice)) ? Number(updateData.purchasePrice) : (existingProduct.purchasePrice || 0),
+          offlineSellingPrice: updateData.offlineSellingPrice !== undefined && !isNaN(Number(updateData.offlineSellingPrice)) ? Number(updateData.offlineSellingPrice) : (existingProduct.offlineSellingPrice || 0),
+          onlineSellingPrice: updateData.onlineSellingPrice !== undefined && !isNaN(Number(updateData.onlineSellingPrice)) ? Number(updateData.onlineSellingPrice) : (existingProduct.onlineSellingPrice || 0),
+          manufactureDate: updateData.manufactureDate !== undefined ? updateData.manufactureDate : existingProduct.manufactureDate,
+          expiryDate: updateData.expiryDate !== undefined ? updateData.expiryDate : existingProduct.expiryDate,
+          expiryAlert: updateData.expiryAlert !== undefined ? updateData.expiryAlert : existingProduct.expiryAlert,
+        });
+      }
+
+      updateData.batch = activeBatchName || (existingProduct.batches.length > 0 ? existingProduct.batches[existingProduct.batches.length - 1].batchNumber : '');
+      updateData.batchType = 'Old Batch'; // Saved product now possesses this batch
+      updateData.batches = existingProduct.batches;
+      updateData.stockQuantity = existingProduct.batches.reduce(
+        (sum, b) => sum + (Number(b.stockQuantity) || 0),
+        0
+      );
+    } else {
+      // Old Batch update
       let batchToUpdate = existingProduct.batches.find(
-        (b) => b.batchNumber && b.batchNumber.toLowerCase() === String(activeBatchName).toLowerCase()
+        (b) => b.batchNumber && b.batchNumber.toLowerCase() === activeBatchName.toLowerCase()
       );
       if (!batchToUpdate && existingProduct.batches.length === 1) {
         batchToUpdate = existingProduct.batches[0];
       }
+
       if (batchToUpdate) {
         if (updateData.mrp !== undefined && !isNaN(Number(updateData.mrp))) {
           batchToUpdate.mrp = Number(updateData.mrp);
+        }
+        if (updateData.purchasePrice !== undefined && !isNaN(Number(updateData.purchasePrice))) {
+          batchToUpdate.purchasePrice = Number(updateData.purchasePrice);
         }
         if (updateData.offlineSellingPrice !== undefined && !isNaN(Number(updateData.offlineSellingPrice))) {
           batchToUpdate.offlineSellingPrice = Number(updateData.offlineSellingPrice);
@@ -992,26 +1051,29 @@ export const updateStoreProduct = async (req, res, next) => {
         if (updateData.expiryAlert !== undefined) {
           batchToUpdate.expiryAlert = updateData.expiryAlert;
         }
-        // If stockQuantity was explicitly provided, update the active batch stock
+        // If stockQuantity was explicitly provided, set the targeted old batch stock directly
         if (isExplicitStockProvided) {
           batchToUpdate.stockQuantity = targetStockQuantity;
         }
-        updateData.batches = existingProduct.batches;
+      } else if (activeBatchName) {
+        // Product previously had no matching batch, initialize first batch
+        existingProduct.batches.push({
+          batchNumber: activeBatchName,
+          stockQuantity: isExplicitStockProvided ? targetStockQuantity : 0,
+          mrp: updateData.mrp !== undefined && !isNaN(Number(updateData.mrp)) ? Number(updateData.mrp) : (existingProduct.mrp || 0),
+          purchasePrice: updateData.purchasePrice !== undefined && !isNaN(Number(updateData.purchasePrice)) ? Number(updateData.purchasePrice) : (existingProduct.purchasePrice || 0),
+          offlineSellingPrice: updateData.offlineSellingPrice !== undefined && !isNaN(Number(updateData.offlineSellingPrice)) ? Number(updateData.offlineSellingPrice) : (existingProduct.offlineSellingPrice || 0),
+          onlineSellingPrice: updateData.onlineSellingPrice !== undefined && !isNaN(Number(updateData.onlineSellingPrice)) ? Number(updateData.onlineSellingPrice) : (existingProduct.onlineSellingPrice || 0),
+          manufactureDate: updateData.manufactureDate !== undefined ? updateData.manufactureDate : existingProduct.manufactureDate,
+          expiryDate: updateData.expiryDate !== undefined ? updateData.expiryDate : existingProduct.expiryDate,
+          expiryAlert: updateData.expiryAlert !== undefined ? updateData.expiryAlert : existingProduct.expiryAlert,
+        });
       }
 
-      // Total stockQuantity is strictly the sum of all active batches
-      updateData.stockQuantity = existingProduct.batches.reduce(
-        (sum, b) => sum + (Number(b.stockQuantity) || 0),
-        0
-      );
-    } else {
-      // If no batches exist (e.g. out-of-stock product where batches was emptied)
-      if (isExplicitStockProvided) {
-        updateData.stockQuantity = targetStockQuantity;
-      } else {
-        // Keep existing stockQuantity (0 remains 0)
-        updateData.stockQuantity = existingProduct.stockQuantity;
-      }
+      updateData.batches = existingProduct.batches;
+      updateData.stockQuantity = existingProduct.batches.length > 0
+        ? existingProduct.batches.reduce((sum, b) => sum + (Number(b.stockQuantity) || 0), 0)
+        : (isExplicitStockProvided ? targetStockQuantity : existingProduct.stockQuantity);
     }
 
     // Piece safeguard: preserve existing piece or valid non-negative number, never coerce 0 to 1
