@@ -514,6 +514,25 @@ export const getStoreProductById = async (req, res, next) => {
       }
     }
 
+    // If product has stock but empty batches array, synthesize primary batch so edit & billing recognize existing stock
+    if ((!Array.isArray(product.batches) || product.batches.length === 0) && Number(product.stockQuantity) > 0) {
+      const initialBatchCode = product.batch || (product.createdAt ? `B${new Date(product.createdAt).toISOString().slice(2, 10).replace(/-/g, '')}A` : `B${new Date().toISOString().slice(2, 10).replace(/-/g, '')}A`);
+      product.batches = [
+        {
+          batchNumber: initialBatchCode,
+          stockQuantity: Number(product.stockQuantity) || 0,
+          mrp: product.mrp || 0,
+          purchasePrice: product.purchasePrice || 0,
+          offlineSellingPrice: product.offlineSellingPrice || 0,
+          onlineSellingPrice: product.onlineSellingPrice || 0,
+          manufactureDate: product.manufactureDate || null,
+          expiryDate: product.expiryDate || null,
+          expiryAlert: product.expiryAlert || 30,
+        }
+      ];
+      if (!product.batch) product.batch = initialBatchCode;
+    }
+
     const { statusText, statusCode } = computeStockStatus(product);
     const unitShortName = product.unit?.shortName || product.unit?.name || 'pc';
 
@@ -980,6 +999,23 @@ export const updateStoreProduct = async (req, res, next) => {
 
     if (!Array.isArray(existingProduct.batches)) {
       existingProduct.batches = [];
+    }
+
+    // Safeguard: If product already has stock in inventory but empty batches array, synthesize initial batch
+    if (existingProduct.batches.length === 0 && Number(existingProduct.stockQuantity) > 0) {
+      const initialBatchCode = existingProduct.batch || (existingProduct.createdAt ? `B${new Date(existingProduct.createdAt).toISOString().slice(2, 10).replace(/-/g, '')}A` : `B${new Date().toISOString().slice(2, 10).replace(/-/g, '')}A`);
+      existingProduct.batches.push({
+        batchNumber: initialBatchCode,
+        stockQuantity: Number(existingProduct.stockQuantity) || 0,
+        mrp: existingProduct.mrp || 0,
+        purchasePrice: existingProduct.purchasePrice || 0,
+        offlineSellingPrice: existingProduct.offlineSellingPrice || 0,
+        onlineSellingPrice: existingProduct.onlineSellingPrice || 0,
+        manufactureDate: existingProduct.manufactureDate,
+        expiryDate: existingProduct.expiryDate,
+        expiryAlert: existingProduct.expiryAlert,
+      });
+      existingProduct.batch = initialBatchCode;
     }
 
     if (isNewBatch) {
