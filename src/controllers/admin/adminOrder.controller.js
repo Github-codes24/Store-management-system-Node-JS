@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import StoreOrder from '../../models/storeOrder.model.js';
 import SellProduct from '../../models/sellProduct.model.js';
 import Store from '../../models/store.model.js';
@@ -179,8 +180,10 @@ export const getAdminOfflineSales = async (req, res, next) => {
     const targetStore = storeId || store;
     if (targetStore && targetStore !== 'All Store' && targetStore !== 'All Stores' && targetStore.trim() !== '') {
       let storeObjId = targetStore;
-      if (typeof targetStore === 'string' && targetStore.length !== 24) {
-        const found = await Store.findOne({ name: new RegExp(`^${targetStore}$`, 'i'), isDeleted: false });
+      if (typeof targetStore === 'string' && /^[0-9a-fA-F]{24}$/.test(targetStore.trim())) {
+        storeObjId = new mongoose.Types.ObjectId(targetStore.trim());
+      } else if (typeof targetStore === 'string') {
+        const found = await Store.findOne({ name: new RegExp(`^${targetStore.trim()}$`, 'i'), isDeleted: false });
         if (found) storeObjId = found._id;
       }
       filter.store = storeObjId;
@@ -496,8 +499,10 @@ export const getAdminOnlineOrders = async (req, res, next) => {
     const targetStore = storeId || store;
     if (targetStore && targetStore !== 'All Stores' && targetStore !== 'All Store' && targetStore.trim() !== '') {
       let storeObjId = targetStore;
-      if (typeof targetStore === 'string' && targetStore.length !== 24) {
-        const found = await Store.findOne({ name: new RegExp(`^${targetStore}$`, 'i'), isDeleted: false });
+      if (typeof targetStore === 'string' && /^[0-9a-fA-F]{24}$/.test(targetStore.trim())) {
+        storeObjId = new mongoose.Types.ObjectId(targetStore.trim());
+      } else if (typeof targetStore === 'string') {
+        const found = await Store.findOne({ name: new RegExp(`^${targetStore.trim()}$`, 'i'), isDeleted: false });
         if (found) storeObjId = found._id;
       }
       filter.store = storeObjId;
