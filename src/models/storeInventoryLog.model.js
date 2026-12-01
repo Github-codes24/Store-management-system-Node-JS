@@ -31,7 +31,7 @@ const storeInventoryLogSchema = new mongoose.Schema(
     },
     type: {
       type: String,
-      enum: ['ADD', 'MINUS'],
+      enum: ['ADD', 'MINUS', 'RETURN'],
       required: true,
       index: true,
     },

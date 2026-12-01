@@ -63,7 +63,7 @@ const buildLogMatchFilter = (storeId, query) => {
     store: new mongoose.Types.ObjectId(String(storeId).trim()),
   };
 
-  if (type && ['ADD', 'MINUS'].includes(String(type).toUpperCase())) {
+  if (type && ['ADD', 'MINUS', 'RETURN'].includes(String(type).toUpperCase())) {
     filter.type = String(type).toUpperCase();
   }
 
@@ -172,6 +172,9 @@ export const getStoreInventoryLogs = async (req, res, next) => {
                 minusQty: {
                   $sum: { $cond: [{ $eq: ['$type', 'MINUS'] }, '$quantity', 0] },
                 },
+                returnedQty: {
+                  $sum: { $cond: [{ $eq: ['$type', 'RETURN'] }, '$quantity', 0] },
+                },
                 transactions: { $sum: 1 },
                 lastUpdatedAt: { $max: '$createdAt' },
               },
@@ -185,6 +188,8 @@ export const getStoreInventoryLogs = async (req, res, next) => {
     let totalAddedValue = 0;
     let totalMinusQty = 0;
     let totalMinusValue = 0;
+    let totalReturnedQty = 0;
+    let totalReturnedValue = 0;
     let totalTransactions = 0;
 
     for (const s of statsAgg) {
@@ -195,6 +200,9 @@ export const getStoreInventoryLogs = async (req, res, next) => {
       } else if (s._id === 'MINUS') {
         totalMinusQty = s.totalQty || 0;
         totalMinusValue = Math.round((s.totalSellingValue || 0) * 100) / 100;
+      } else if (s._id === 'RETURN') {
+        totalReturnedQty = s.totalQty || 0;
+        totalReturnedValue = Math.round((s.totalSellingValue || 0) * 100) / 100;
       }
     }
 
@@ -213,7 +221,8 @@ export const getStoreInventoryLogs = async (req, res, next) => {
             onlineSellingPrice: row.onlineSellingPrice || 0,
             addedQty: row.addedQty || 0,
             minusQty: row.minusQty || 0,
-            netChange: (row.addedQty || 0) - (row.minusQty || 0),
+            returnedQty: row.returnedQty || 0,
+            netChange: (row.addedQty || 0) + (row.returnedQty || 0) - (row.minusQty || 0),
             transactions: row.transactions || 0,
             lastUpdatedAt: row.lastUpdatedAt,
           }))
@@ -229,7 +238,9 @@ export const getStoreInventoryLogs = async (req, res, next) => {
             totalAddedValue,
             totalMinusQty,
             totalMinusValue,
-            netQty: totalAddedQty - totalMinusQty,
+            totalReturnedQty,
+            totalReturnedValue,
+            netQty: totalAddedQty + totalReturnedQty - totalMinusQty,
             totalTransactions,
           },
           logs: logsRaw,
@@ -320,14 +331,15 @@ export const exportStoreInventoryLogs = async (req, res, next) => {
           doc.rect(28, y - 2, 786, 18).fill('#f9fafb');
         }
 
-        const isAdd = item.type === 'ADD';
+        const isMinus = item.type === 'MINUS';
+        const isReturn = item.type === 'RETURN';
         const rowValues = [
           formatIstDateTime(item.createdAt),
           item.productName || '—',
           item.barcode || '—',
           item.batchNumber || '—',
-          isAdd ? '+ ADD' : '- MINUS',
-          `${isAdd ? '+' : '-'}${item.quantity}`,
+          isReturn ? 'RETURN (+)' : isMinus ? '- MINUS' : '+ ADD',
+          `${isMinus ? '-' : '+'}${item.quantity}`,
           `${item.previousStock} -> ${item.newStock}`,
           `Rs.${Number(item.mrp || 0).toFixed(2)}`,
           `Rs.${Number(item.offlineSellingPrice || 0).toFixed(2)}`,
@@ -337,7 +349,7 @@ export const exportStoreInventoryLogs = async (req, res, next) => {
         doc.font('Helvetica').fontSize(7.5);
         cols.forEach((c, ci) => {
           if (ci === 4 || ci === 5) {
-            doc.fillColor(isAdd ? '#15803d' : '#dc2626').font('Helvetica-Bold');
+            doc.fillColor(isReturn ? '#2563eb' : isMinus ? '#dc2626' : '#15803d').font('Helvetica-Bold');
           } else {
             doc.fillColor('#111827').font('Helvetica');
           }
@@ -389,14 +401,15 @@ export const exportStoreInventoryLogs = async (req, res, next) => {
     });
 
     for (const item of logs) {
-      const isAdd = item.type === 'ADD';
+      const isMinus = item.type === 'MINUS';
+      const isReturn = item.type === 'RETURN';
       const row = sheet.addRow([
         formatIstDateTime(item.createdAt),
         item.productName || '—',
         item.barcode || '—',
         item.batchNumber || '—',
-        isAdd ? 'ADD (+)' : 'MINUS (-)',
-        isAdd ? `+${item.quantity}` : `-${item.quantity}`,
+        isReturn ? 'RETURN (+)' : isMinus ? 'MINUS (-)' : 'ADD (+)',
+        isMinus ? `-${item.quantity}` : `+${item.quantity}`,
         item.previousStock ?? 0,
         item.newStock ?? 0,
         Number(item.mrp || 0),
@@ -407,7 +420,7 @@ export const exportStoreInventoryLogs = async (req, res, next) => {
 
       const typeCell = row.getCell(5);
       const qtyCell = row.getCell(6);
-      const colorArgb = isAdd ? 'FF15803D' : 'FFDC2626';
+      const colorArgb = isReturn ? 'FF2563EB' : isMinus ? 'FFDC2626' : 'FF15803D';
       typeCell.font = { bold: true, color: { argb: colorArgb } };
       qtyCell.font = { bold: true, color: { argb: colorArgb } };
     }

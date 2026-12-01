@@ -1,7 +1,14 @@
 import StoreInventoryLog from '../models/storeInventoryLog.model.js';
 
+const normalizeType = (t) => {
+  const upper = String(t || '').toUpperCase();
+  if (upper === 'MINUS') return 'MINUS';
+  if (upper === 'RETURN') return 'RETURN';
+  return 'ADD';
+};
+
 /**
- * Safely record a single store inventory movement (ADD / MINUS).
+ * Safely record a single store inventory movement (ADD / MINUS / RETURN).
  * Never throws so core billing/inventory flows are never interrupted.
  */
 export const logInventoryMovement = async (entry) => {
@@ -9,6 +16,7 @@ export const logInventoryMovement = async (entry) => {
     if (!entry || !entry.store || !entry.product) return null;
     const qty = Math.abs(Number(entry.quantity) || 0);
     if (qty <= 0) return null;
+    const normalizedType = normalizeType(entry.type);
 
     return await StoreInventoryLog.create({
       store: entry.store,
@@ -16,8 +24,8 @@ export const logInventoryMovement = async (entry) => {
       productName: entry.productName || 'Unknown Product',
       barcode: entry.barcode || '',
       batchNumber: entry.batchNumber || '',
-      type: entry.type === 'MINUS' ? 'MINUS' : 'ADD',
-      reason: entry.reason || (entry.type === 'MINUS' ? 'Stock Deducted' : 'Stock Added'),
+      type: normalizedType,
+      reason: entry.reason || (normalizedType === 'MINUS' ? 'Stock Deducted' : normalizedType === 'RETURN' ? 'Bill Return' : 'Stock Added'),
       referenceId: entry.referenceId || '',
       quantity: qty,
       previousStock: Number(entry.previousStock) || 0,
@@ -42,14 +50,16 @@ export const logInventoryMovementsBulk = async (entries = []) => {
     if (!Array.isArray(entries) || entries.length === 0) return [];
     const valid = entries
       .filter((e) => e && e.store && e.product && Math.abs(Number(e.quantity) || 0) > 0)
-      .map((e) => ({
-        store: e.store,
-        product: e.product,
-        productName: e.productName || 'Unknown Product',
-        barcode: e.barcode || '',
-        batchNumber: e.batchNumber || '',
-        type: e.type === 'MINUS' ? 'MINUS' : 'ADD',
-        reason: e.reason || (e.type === 'MINUS' ? 'Stock Deducted' : 'Stock Added'),
+      .map((e) => {
+        const normalizedType = normalizeType(e.type);
+        return {
+          store: e.store,
+          product: e.product,
+          productName: e.productName || 'Unknown Product',
+          barcode: e.barcode || '',
+          batchNumber: e.batchNumber || '',
+          type: normalizedType,
+          reason: e.reason || (normalizedType === 'MINUS' ? 'Stock Deducted' : normalizedType === 'RETURN' ? 'Bill Return' : 'Stock Added'),
         referenceId: e.referenceId || '',
         quantity: Math.abs(Number(e.quantity) || 0),
         previousStock: Number(e.previousStock) || 0,
@@ -57,9 +67,10 @@ export const logInventoryMovementsBulk = async (entries = []) => {
         mrp: Number(e.mrp) || 0,
         offlineSellingPrice: Number(e.offlineSellingPrice) || 0,
         onlineSellingPrice: Number(e.onlineSellingPrice) || 0,
-        performedBy: e.performedBy || 'System',
-        performedByRole: e.performedByRole || 'SYSTEM',
-      }));
+          performedBy: e.performedBy || 'System',
+          performedByRole: e.performedByRole || 'SYSTEM',
+        };
+      });
 
     if (valid.length === 0) return [];
     return await StoreInventoryLog.insertMany(valid, { ordered: false });
