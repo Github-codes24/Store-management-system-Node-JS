@@ -1185,7 +1185,7 @@ export const updateStoreProduct = async (req, res, next) => {
         ? updatedProduct.batches.find((b) => b.batchNumber && b.batchNumber.toLowerCase() === loggedBatch.toLowerCase())
         : null;
       await logInventoryMovement({
-        store: storeId,
+        store: updatedProduct.storeId || existingProduct.storeId || req.storeEmployee?.storeId,
         product: updatedProduct._id,
         productName: updatedProduct.productName,
         barcode: updatedProduct.barcode,
