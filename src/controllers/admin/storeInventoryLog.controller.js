@@ -119,6 +119,7 @@ export const getStoreInventoryLogs = async (req, res, next) => {
 
     const { page = 1, limit = 20, view = 'logs' } = req.query;
     const matchFilter = buildLogMatchFilter(id, req.query);
+    const paging = getPagination({ page, limit, total: 0 });
 
     const [statsAgg, totalLogs, logsRaw, summaryAgg] = await Promise.all([
       StoreInventoryLog.aggregate([
@@ -133,17 +134,14 @@ export const getStoreInventoryLogs = async (req, res, next) => {
           },
         },
       ]),
-      StoreInventoryLog.countDocuments(matchFilter),
+      view === 'summary' ? Promise.resolve(0) : StoreInventoryLog.countDocuments(matchFilter),
       view === 'summary'
         ? Promise.resolve([])
-        : (() => {
-            const p = getPagination({ page, limit, total: 0 });
-            return StoreInventoryLog.find(matchFilter)
-              .sort({ createdAt: -1 })
-              .skip(p.skip)
-              .limit(p.limit)
-              .lean();
-          })(),
+        : StoreInventoryLog.find(matchFilter)
+            .sort({ createdAt: -1 })
+            .skip(paging.skip)
+            .limit(paging.limit)
+            .lean(),
       view === 'summary'
         ? StoreInventoryLog.aggregate([
             { $match: matchFilter },
@@ -179,7 +177,16 @@ export const getStoreInventoryLogs = async (req, res, next) => {
                 lastUpdatedAt: { $max: '$createdAt' },
               },
             },
-            { $sort: { '_id.date': -1, lastUpdatedAt: -1 } },
+            {
+              $facet: {
+                metadata: [{ $count: 'total' }],
+                data: [
+                  { $sort: { '_id.date': -1, lastUpdatedAt: -1 } },
+                  { $skip: paging.skip },
+                  { $limit: paging.limit },
+                ],
+              },
+            },
           ])
         : Promise.resolve([]),
     ]);
@@ -206,12 +213,14 @@ export const getStoreInventoryLogs = async (req, res, next) => {
       }
     }
 
-    const totalForPagination = view === 'summary' ? summaryAgg.length : totalLogs;
+    const summaryTotal = summaryAgg[0]?.metadata?.[0]?.total || 0;
+    const summaryRows = summaryAgg[0]?.data || [];
+    const totalForPagination = view === 'summary' ? summaryTotal : totalLogs;
     const pagination = getPagination({ page, limit, total: totalForPagination });
 
     const pagedSummary =
       view === 'summary'
-        ? summaryAgg.slice(pagination.skip, pagination.skip + pagination.limit).map((row) => ({
+        ? summaryRows.map((row) => ({
             date: row._id.date,
             productId: row._id.product,
             productName: row.productName,
