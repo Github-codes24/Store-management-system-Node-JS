@@ -264,12 +264,20 @@ export const getStoreInventoryLogs = async (req, res, next) => {
 };
 
 /**
- * GET /api/admin/stores/:id/inventory-logs/export?format=excel|pdf
+ * GET /api/admin/stores/:id/inventory-logs/export?format=excel|csv|pdf&scope=all|page|range
  */
 export const exportStoreInventoryLogs = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { format = 'excel', view = 'logs' } = req.query;
+    const {
+      format = 'excel',
+      view = 'logs',
+      scope = 'all',
+      page = 1,
+      limit = 20,
+      fromSr = 1,
+      toSr = 10,
+    } = req.query;
 
     if (!mongoose.Types.ObjectId.isValid(id)) {
       return next(badRequest('Invalid store ID'));
@@ -283,13 +291,82 @@ export const exportStoreInventoryLogs = async (req, res, next) => {
     }
 
     const matchFilter = buildLogMatchFilter(id, req.query);
+    let skipCount = 0;
+    let limitCount = 10000;
+
+    if (String(scope).toLowerCase() === 'page') {
+      const pNum = Math.max(1, parseInt(page, 10) || 1);
+      const lNum = Math.min(200, Math.max(1, parseInt(limit, 10) || 20));
+      skipCount = (pNum - 1) * lNum;
+      limitCount = lNum;
+    } else if (String(scope).toLowerCase() === 'range') {
+      const startSr = Math.max(1, parseInt(fromSr, 10) || 1);
+      const endSr = Math.max(startSr, parseInt(toSr, 10) || startSr);
+      skipCount = startSr - 1;
+      limitCount = Math.min(10000, endSr - startSr + 1);
+    }
+
     const logs = await StoreInventoryLog.find(matchFilter)
       .sort({ createdAt: -1 })
-      .limit(10000)
+      .skip(skipCount)
+      .limit(limitCount)
       .lean();
 
     const safeStoreName = (store.name || 'store').replace(/[^a-zA-Z0-9_-]/g, '_');
     const dateStamp = new Date().toISOString().slice(0, 10);
+
+    if (String(format).toLowerCase() === 'csv') {
+      const escapeCsv = (val) => {
+        const s = String(val ?? '');
+        return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      };
+      const headers = [
+        'Sr. No.',
+        'Date & Time',
+        'Product Name',
+        'Barcode',
+        'Batch Number',
+        'Type',
+        'Quantity',
+        'Previous Stock',
+        'New Stock',
+        'MRP',
+        'Offline Selling Price',
+        'Reason / Reference',
+        'Done By',
+      ];
+      const csvLines = [headers.map(escapeCsv).join(',')];
+      logs.forEach((item, idx) => {
+        const isMinus = item.type === 'MINUS';
+        const isReturn = item.type === 'RETURN';
+        csvLines.push(
+          [
+            skipCount + idx + 1,
+            formatIstDateTime(item.createdAt),
+            item.productName || '—',
+            item.barcode || '—',
+            item.batchNumber || '—',
+            isReturn ? 'RETURN (+)' : isMinus ? 'SOLD (-)' : 'ADD (+)',
+            isMinus ? `-${item.quantity}` : `+${item.quantity}`,
+            item.previousStock ?? 0,
+            item.newStock ?? 0,
+            Number(item.mrp || 0).toFixed(2),
+            Number(item.offlineSellingPrice || 0).toFixed(2),
+            item.referenceId ? `${item.reason} (${item.referenceId})` : (item.reason || '—'),
+            item.performedBy || 'System',
+          ]
+            .map(escapeCsv)
+            .join(',')
+        );
+      });
+
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${safeStoreName}_inventory_logs_${dateStamp}.csv"`
+      );
+      return res.status(200).send('\uFEFF' + csvLines.join('\r\n'));
+    }
 
     if (String(format).toLowerCase() === 'pdf') {
       const doc = new PDFDocument({ margin: 28, size: 'A4', layout: 'landscape' });
