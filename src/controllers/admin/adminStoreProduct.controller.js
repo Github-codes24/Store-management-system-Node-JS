@@ -11,6 +11,7 @@ import { getPagination } from '../../utils/pagination.js';
 import { parseFlexibleDate } from '../../utils/date.util.js';
 import { parseExpiryAlertDays } from '../../utils/expiryAlert.util.js';
 import { buildExpiringAndLowStockPipeline } from '../../utils/productStockSort.util.js';
+import { logInventoryMovement } from '../../utils/inventoryLogger.util.js';
 
 /**
  * Compute display status for store products
@@ -336,6 +337,8 @@ export const updateAdminStoreProduct = async (req, res, next) => {
       return next(notFound('Store product not found'));
     }
 
+    const prevStock = Number(product.stockQuantity) || 0;
+
     if (updateData.productName !== undefined) product.productName = updateData.productName.trim();
     if (updateData.mrp !== undefined) product.mrp = Number(updateData.mrp);
     if (updateData.onlineSellingPrice !== undefined) product.onlineSellingPrice = Number(updateData.onlineSellingPrice);
@@ -370,6 +373,28 @@ export const updateAdminStoreProduct = async (req, res, next) => {
     if (updateData.productImage !== undefined) product.productImage = updateData.productImage;
 
     await product.save();
+
+    const newStock = Number(product.stockQuantity) || 0;
+    const stockDiff = newStock - prevStock;
+    if (stockDiff !== 0) {
+      await logInventoryMovement({
+        store: product.storeId,
+        product: product._id,
+        productName: product.productName,
+        barcode: product.barcode,
+        batchNumber: product.batch || '',
+        type: stockDiff > 0 ? 'ADD' : 'MINUS',
+        reason: stockDiff > 0 ? 'Admin Stock Added' : 'Admin Stock Reduced',
+        quantity: Math.abs(stockDiff),
+        previousStock: prevStock,
+        newStock,
+        mrp: product.mrp || 0,
+        offlineSellingPrice: product.offlineSellingPrice || 0,
+        onlineSellingPrice: product.onlineSellingPrice || 0,
+        performedBy: req.admin?.name || req.admin?.email || 'Admin',
+        performedByRole: 'ADMIN',
+      });
+    }
 
     return res.status(200).json(
       successResponse({

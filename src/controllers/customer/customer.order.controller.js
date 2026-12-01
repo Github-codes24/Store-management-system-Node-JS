@@ -9,6 +9,7 @@ import { notFound, badRequest } from '../../utils/api-error.js';
 import { getPagination } from '../../utils/pagination.js';
 import { createCustomerNotificationHelper } from './customerNotification.controller.js';
 import razorpayInstance from '../../config/razorpay.js';
+import { logInventoryMovement } from '../../utils/inventoryLogger.util.js';
 
 /**
  * Format helper for Order Cards UI
@@ -256,6 +257,10 @@ export const placeOrder = async (req, res, next) => {
       });
 
       if (storeProd) {
+        const prevStock = Number(storeProd.stockQuantity) || 0;
+        const usedBatch = (Array.isArray(storeProd.batches) && storeProd.batches.length > 0)
+          ? (storeProd.batches[0].batchNumber || storeProd.batch || '')
+          : (storeProd.batch || '');
         if (Array.isArray(storeProd.batches) && storeProd.batches.length > 0) {
           let remainingToDeduct = orderedQty;
           for (let b = 0; b < storeProd.batches.length && remainingToDeduct > 0; b++) {
@@ -278,6 +283,25 @@ export const placeOrder = async (req, res, next) => {
           storeProd.stockQuantity = Math.max(0, (Number(storeProd.stockQuantity) || 0) - orderedQty);
         }
         await storeProd.save();
+
+        await logInventoryMovement({
+          store: storeProd.storeId || newOrder?.store,
+          product: storeProd._id,
+          productName: storeProd.productName,
+          barcode: storeProd.barcode,
+          batchNumber: usedBatch,
+          type: 'MINUS',
+          reason: 'Online Order',
+          referenceId: newOrder?.orderId || '',
+          quantity: orderedQty,
+          previousStock: prevStock,
+          newStock: Number(storeProd.stockQuantity) || 0,
+          mrp: storeProd.mrp || 0,
+          offlineSellingPrice: storeProd.offlineSellingPrice || 0,
+          onlineSellingPrice: storeProd.onlineSellingPrice || 0,
+          performedBy: customer?.name || 'Online Customer',
+          performedByRole: 'CUSTOMER',
+        });
       }
     }
 

@@ -16,6 +16,7 @@ import { parseFlexibleDate } from '../../utils/date.util.js';
 import { parseExpiryAlertDays } from '../../utils/expiryAlert.util.js';
 import { buildExpiringAndLowStockPipeline } from '../../utils/productStockSort.util.js';
 import { getActiveProductPricingMap } from '../../utils/offerHelper.js';
+import { logInventoryMovement } from '../../utils/inventoryLogger.util.js';
 import ExcelJS from 'exceljs';
 
 /**
@@ -734,6 +735,7 @@ export const createStoreProduct = async (req, res, next) => {
           existingProduct.batches = [];
         }
 
+        const prevTotalStock = Number(existingProduct.stockQuantity) || 0;
         const isNewBatch = (batchType || '').trim().toLowerCase() === 'new batch';
 
         if (resolvedBatchCode) {
@@ -780,6 +782,31 @@ export const createStoreProduct = async (req, res, next) => {
         }
 
         await existingProduct.save();
+
+        const newTotalStock = Number(existingProduct.stockQuantity) || 0;
+        const stockDiff = newTotalStock - prevTotalStock;
+        if (stockDiff !== 0) {
+          const activeBatchObj = resolvedBatchCode
+            ? existingProduct.batches.find((b) => b.batchNumber && b.batchNumber.toLowerCase() === resolvedBatchCode.toLowerCase())
+            : null;
+          await logInventoryMovement({
+            store: storeId,
+            product: existingProduct._id,
+            productName: existingProduct.productName,
+            barcode: existingProduct.barcode,
+            batchNumber: resolvedBatchCode || existingProduct.batch || '',
+            type: stockDiff > 0 ? 'ADD' : 'MINUS',
+            reason: stockDiff > 0 ? (isNewBatch ? 'New Batch Added' : 'Stock Added') : 'Stock Reduced',
+            quantity: Math.abs(stockDiff),
+            previousStock: prevTotalStock,
+            newStock: newTotalStock,
+            mrp: activeBatchObj?.mrp ?? existingProduct.mrp ?? 0,
+            offlineSellingPrice: activeBatchObj?.offlineSellingPrice ?? existingProduct.offlineSellingPrice ?? 0,
+            onlineSellingPrice: activeBatchObj?.onlineSellingPrice ?? existingProduct.onlineSellingPrice ?? 0,
+            performedBy: req.storeEmployee?.name || req.storeEmployee?.email || 'Store Employee',
+            performedByRole: 'STORE_EMPLOYEE',
+          });
+        }
 
         const populatedExisting = await StoreProduct.findById(existingProduct._id)
           .populate('productType', 'name')
@@ -862,6 +889,26 @@ export const createStoreProduct = async (req, res, next) => {
       storeId,
       createdBy,
     });
+
+    if (incomingQty > 0) {
+      await logInventoryMovement({
+        store: storeId,
+        product: newProduct._id,
+        productName: newProduct.productName,
+        barcode: newProduct.barcode,
+        batchNumber: defaultInitialBatch,
+        type: 'ADD',
+        reason: 'New Product Added',
+        quantity: incomingQty,
+        previousStock: 0,
+        newStock: incomingQty,
+        mrp: newProduct.mrp || 0,
+        offlineSellingPrice: newProduct.offlineSellingPrice || 0,
+        onlineSellingPrice: newProduct.onlineSellingPrice || 0,
+        performedBy: req.storeEmployee?.name || req.storeEmployee?.email || 'Store Employee',
+        performedByRole: 'STORE_EMPLOYEE',
+      });
+    }
 
     const populated = await StoreProduct.findById(newProduct._id)
       .populate('productType', 'name')
@@ -984,6 +1031,7 @@ export const updateStoreProduct = async (req, res, next) => {
       updateData.expiryAlert = parseExpiryAlertDays(rawAlert);
     }
 
+    const prevTotalStock = Number(existingProduct.stockQuantity) || 0;
     // Safeguard stockQuantity & piece from accidental form overwrite:
     const isExplicitStockProvided = req.body.stockQuantity !== undefined && req.body.stockQuantity !== null && req.body.stockQuantity !== '';
     let targetStockQuantity = existingProduct.stockQuantity;
@@ -1128,6 +1176,32 @@ export const updateStoreProduct = async (req, res, next) => {
       .populate('subcategory', 'name')
       .populate('brand', 'name')
       .populate('unit', 'name shortName');
+
+    const newTotalStock = Number(updatedProduct?.stockQuantity) || 0;
+    const stockDiff = newTotalStock - prevTotalStock;
+    if (stockDiff !== 0) {
+      const loggedBatch = updatedProduct.batch || activeBatchName || '';
+      const matchedBatch = Array.isArray(updatedProduct.batches)
+        ? updatedProduct.batches.find((b) => b.batchNumber && b.batchNumber.toLowerCase() === loggedBatch.toLowerCase())
+        : null;
+      await logInventoryMovement({
+        store: storeId,
+        product: updatedProduct._id,
+        productName: updatedProduct.productName,
+        barcode: updatedProduct.barcode,
+        batchNumber: loggedBatch,
+        type: stockDiff > 0 ? 'ADD' : 'MINUS',
+        reason: stockDiff > 0 ? (isNewBatch ? 'New Batch Added' : 'Stock Added (Edit)') : 'Stock Reduced (Edit)',
+        quantity: Math.abs(stockDiff),
+        previousStock: prevTotalStock,
+        newStock: newTotalStock,
+        mrp: matchedBatch?.mrp ?? updatedProduct.mrp ?? 0,
+        offlineSellingPrice: matchedBatch?.offlineSellingPrice ?? updatedProduct.offlineSellingPrice ?? 0,
+        onlineSellingPrice: matchedBatch?.onlineSellingPrice ?? updatedProduct.onlineSellingPrice ?? 0,
+        performedBy: req.storeEmployee?.name || req.storeEmployee?.email || 'Store Employee',
+        performedByRole: 'STORE_EMPLOYEE',
+      });
+    }
 
     const { statusText, statusCode } = computeStockStatus(updatedProduct);
 

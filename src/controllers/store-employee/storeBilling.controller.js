@@ -10,6 +10,7 @@ import razorpayInstance from '../../config/razorpay.js';
 import env from '../../config/env.js';
 import { getActiveProductPricingMap, isOfferExpired } from '../../utils/offerHelper.js';
 import { getKolkataTodayRange } from '../../utils/timezone.js';
+import { logInventoryMovement, logInventoryMovementsBulk } from '../../utils/inventoryLogger.util.js';
 
 /**
  * Auto-generate a clean sequential Order ID in the backend (e.g. SODR00001 for Offline, OODR00001 for Online).
@@ -208,6 +209,7 @@ export const createOrAppendOrderBill = async (req, res, next) => {
           if (!storeProd && oldItem.productName) storeProd = await StoreProduct.findOne({ productName: oldItem.productName });
 
           if (storeProd) {
+            const prevStock = Number(storeProd.stockQuantity) || 0;
             const itemBatch = (oldItem.batch || storeProd.batch || 'Default').trim();
             if (Array.isArray(storeProd.batches) && storeProd.batches.length > 0) {
               let bIdx = storeProd.batches.findIndex(
@@ -232,6 +234,24 @@ export const createOrAppendOrderBill = async (req, res, next) => {
               storeProd.stockQuantity = (Number(storeProd.stockQuantity) || 0) + oldQty;
             }
             await storeProd.save();
+            await logInventoryMovement({
+              store: storeId || storeProd.storeId,
+              product: storeProd._id,
+              productName: storeProd.productName,
+              barcode: storeProd.barcode,
+              batchNumber: itemBatch,
+              type: 'ADD',
+              reason: 'Bill Edit (Stock Restored)',
+              referenceId: order.orderId || orderId || '',
+              quantity: oldQty,
+              previousStock: prevStock,
+              newStock: Number(storeProd.stockQuantity) || 0,
+              mrp: oldItem.mrp ?? storeProd.mrp ?? 0,
+              offlineSellingPrice: oldItem.sellingPrice ?? storeProd.offlineSellingPrice ?? 0,
+              onlineSellingPrice: storeProd.onlineSellingPrice ?? 0,
+              performedBy: req.storeEmployee?.name || req.storeEmployee?.email || 'Store Employee',
+              performedByRole: 'STORE_EMPLOYEE',
+            });
           }
         }
       }
@@ -358,6 +378,7 @@ export const createOrAppendOrderBill = async (req, res, next) => {
 
     // PHASE 2: DEDUCTION & ITEM PROCESSING
     const processedItems = [];
+    const pendingDeductionLogs = [];
     let autoComputedGross = 0;
     let autoComputedSubtotal = 0;
 
@@ -404,6 +425,7 @@ export const createOrAppendOrderBill = async (req, res, next) => {
       autoComputedSubtotal += itemTotal;
 
       // Decrement stock from specific batch in storeProduct
+      const prevStockBeforeDeduct = Number(storeProd.stockQuantity) || 0;
       const cleanBatch = itemBatch.replace(/\s*\(Offer:.*?\)/i, '').trim();
       const isDefaultOrEmptyBatch = !cleanBatch || cleanBatch.toLowerCase() === 'default' || cleanBatch.toLowerCase().includes('default');
 
@@ -452,6 +474,24 @@ export const createOrAppendOrderBill = async (req, res, next) => {
       }
 
       await storeProd.save();
+
+      pendingDeductionLogs.push({
+        store: storeId || storeProd.storeId,
+        product: storeProd._id,
+        productName: item.productName || storeProd.productName,
+        barcode: item.barcode || storeProd.barcode || '',
+        batchNumber: cleanBatch || itemBatch,
+        type: 'MINUS',
+        reason: (saleType || '').toLowerCase() === 'online' ? 'Online Bill (POS)' : 'Offline Bill',
+        quantity: qty,
+        previousStock: prevStockBeforeDeduct,
+        newStock: Number(storeProd.stockQuantity) || 0,
+        mrp: itemMrp,
+        offlineSellingPrice: unitPrice,
+        onlineSellingPrice: storeProd.onlineSellingPrice || unitPrice,
+        performedBy: req.storeEmployee?.name || req.storeEmployee?.email || 'Store Employee',
+        performedByRole: 'STORE_EMPLOYEE',
+      });
 
       const matchedOfferName = item.offerName || (promoPrice !== null ? (activePricingMap.get(String(storeProd._id))?.offerName || appliedOffer?.name) : '') || '';
       processedItems.push({
@@ -769,6 +809,12 @@ export const createOrAppendOrderBill = async (req, res, next) => {
       order.markModified('payments');
       await order.save();
 
+      if (pendingDeductionLogs.length > 0) {
+        await logInventoryMovementsBulk(
+          pendingDeductionLogs.map((l) => ({ ...l, referenceId: order.orderId || '' }))
+        );
+      }
+
       // Synchronize customer's metrics in background / immediately (skip for walk-in)
       if (!isWalkInCustomer(order.customer)) {
         if (order.customer?.customerId) {
@@ -839,6 +885,12 @@ export const createOrAppendOrderBill = async (req, res, next) => {
       order.markModified('bills');
       order.markModified('payments');
       await order.save();
+
+      if (pendingDeductionLogs.length > 0) {
+        await logInventoryMovementsBulk(
+          pendingDeductionLogs.map((l) => ({ ...l, referenceId: order.orderId || '' }))
+        );
+      }
     } else {
       // Create new purchase order session with concurrency collision retry
       let created = false;
@@ -880,6 +932,12 @@ export const createOrAppendOrderBill = async (req, res, next) => {
           }
         }
       }
+    }
+
+    if (pendingDeductionLogs.length > 0 && order) {
+      await logInventoryMovementsBulk(
+        pendingDeductionLogs.map((l) => ({ ...l, referenceId: order.orderId || thisBillOrderId || '' }))
+      );
     }
 
     // Synchronize customer's metrics in DB (skip for walk-in)
@@ -1537,6 +1595,7 @@ export const processBillReturn = async (req, res, next) => {
       }
 
       if (storeProd) {
+        const prevStockBeforeReturn = Number(storeProd.stockQuantity) || 0;
         const targetBatchName = returnBatch || storeProd.batch || 'Default';
 
         if (Array.isArray(storeProd.batches) && storeProd.batches.length > 0) {
@@ -1566,6 +1625,25 @@ export const processBillReturn = async (req, res, next) => {
         }
 
         await storeProd.save();
+
+        await logInventoryMovement({
+          store: storeProd.storeId || order.store,
+          product: storeProd._id,
+          productName: storeProd.productName,
+          barcode: storeProd.barcode,
+          batchNumber: targetBatchName,
+          type: 'ADD',
+          reason: `Bill Return (${returnReq.reason || 'Customer Return'})`,
+          referenceId: order.orderId || '',
+          quantity: returnQty,
+          previousStock: prevStockBeforeReturn,
+          newStock: Number(storeProd.stockQuantity) || 0,
+          mrp: billItem.mrp ?? storeProd.mrp ?? 0,
+          offlineSellingPrice: billItem.sellingPrice ?? storeProd.offlineSellingPrice ?? 0,
+          onlineSellingPrice: storeProd.onlineSellingPrice ?? 0,
+          performedBy: req.storeEmployee?.name || req.storeEmployee?.email || 'Store Employee',
+          performedByRole: 'STORE_EMPLOYEE',
+        });
       }
 
       processedReturnItems.push({
